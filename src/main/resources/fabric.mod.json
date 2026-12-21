@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "binds_optimizer",
+  "version": "${version}",
+  "name": "Binds Optimizer",
+  "description": "Lets you bind several keys to the same action. Manage extra keys with the /binds client command.",
+  "authors": ["Binds Optimizer contributors"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["de.bindsoptimizer.BindsOptimizerClient"]
+  },
+  "mixins": [
+    { "config": "binds_optimizer.mixins.json", "environment": "client" }
+  ],
+  "depends": {
+    "fabricloader": ">=0.17.3",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
