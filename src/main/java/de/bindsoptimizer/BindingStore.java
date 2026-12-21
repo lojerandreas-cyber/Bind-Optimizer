@@ -24,25 +24,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Haelt die zusaetzlichen Tastenbelegungen und wendet sie auf die Aktionen an. */
+/** Haelt die zusaetzlichen Tastenbelegungen (Tastatur + Maus) und wendet sie auf die Aktionen an. */
 public final class BindingStore {
 	public static final class Entry {
 		public final String action; // z. B. "key.jump"
-		public final String key;    // z. B. "key.keyboard.x"
-		final int keyCode;
+		public final String key;    // z. B. "key.keyboard.x" oder "key.mouse.4"
+		public final boolean mouse;
+		final int keyCode;          // Tastatur: GLFW-Key, Maus: Button-Index
 
-		Entry(String action, String key, int keyCode) {
+		Entry(String action, String key, boolean mouse, int keyCode) {
 			this.action = action;
 			this.key = key;
+			this.mouse = mouse;
 			this.keyCode = keyCode;
+		}
+
+		public InputConstants.Key inputKey() {
+			return InputConstants.getKey(key);
 		}
 	}
 
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("binds_optimizer.json");
 	private static final List<Entry> ENTRIES = new ArrayList<>();
-	/** Aktion -> aktuell gedrueckte Zusatztasten. */
-	private static final Map<String, Set<Integer>> HELD = new HashMap<>();
+	/** Aktion -> aktuell gedrueckte Zusatztasten (Tastatur und Maus). */
+	private static final Map<String, Set<String>> HELD = new HashMap<>();
+	/** Maus-Eintraege (Key-Name) -> war im letzten Tick gedrueckt. */
+	private static final Set<String> MOUSE_DOWN = new HashSet<>();
 
 	private BindingStore() {}
 
@@ -50,27 +58,48 @@ public final class BindingStore {
 		return List.copyOf(ENTRIES);
 	}
 
-	/** Akzeptiert "x" oder "key.keyboard.x". Gibt null zurueck, wenn die Taste unbekannt ist. */
+	public static List<Entry> entriesFor(String action) {
+		List<Entry> out = new ArrayList<>();
+		for (Entry e : ENTRIES) {
+			if (e.action.equals(action)) out.add(e);
+		}
+		return out;
+	}
+
+	/** Akzeptiert "x", "key.keyboard.x" oder "key.mouse.4". Gibt null zurueck, wenn unbekannt. */
 	public static String normalizeKey(String input) {
 		String name = input.contains(".") ? input : "key.keyboard." + input.toLowerCase();
 		try {
 			InputConstants.Key key = InputConstants.getKey(name);
-			return key.getType() == InputConstants.Type.KEYSYM ? name : null;
+			InputConstants.Type type = key.getType();
+			return (type == InputConstants.Type.KEYSYM || type == InputConstants.Type.MOUSE) ? name : null;
 		} catch (IllegalArgumentException e) {
 			return null;
 		}
 	}
 
+	private static Entry makeEntry(String action, String normalizedName) {
+		InputConstants.Key key = InputConstants.getKey(normalizedName);
+		return new Entry(action, normalizedName, key.getType() == InputConstants.Type.MOUSE, key.getValue());
+	}
+
 	public static boolean add(String action, String keyName) {
 		String normalized = normalizeKey(keyName);
 		if (normalized == null) return false;
-		int code = InputConstants.getKey(normalized).getValue();
 		for (Entry e : ENTRIES) {
-			if (e.action.equals(action) && e.keyCode == code) return true;
+			if (e.action.equals(action) && e.key.equals(normalized)) return true;
 		}
-		ENTRIES.add(new Entry(action, normalized, code));
+		ENTRIES.add(makeEntry(action, normalized));
 		save();
 		return true;
+	}
+
+	public static boolean addKeyboard(String action, int glfwKey) {
+		return add(action, InputConstants.Type.KEYSYM.getOrCreate(glfwKey).getName());
+	}
+
+	public static boolean addMouse(String action, int button) {
+		return add(action, InputConstants.Type.MOUSE.getOrCreate(button).getName());
 	}
 
 	public static boolean remove(String action, String keyName) {
@@ -78,7 +107,7 @@ public final class BindingStore {
 		if (normalized == null) return false;
 		boolean removed = ENTRIES.removeIf(e -> e.action.equals(action) && e.key.equals(normalized));
 		if (removed) {
-			HELD.clear();
+			clearHeld();
 			save();
 		}
 		return removed;
@@ -91,6 +120,21 @@ public final class BindingStore {
 		return null;
 	}
 
+	private static void press(KeyMapping mapping, String action, String keyName) {
+		HELD.computeIfAbsent(action, k -> new HashSet<>()).add(keyName);
+		mapping.setDown(true);
+		KeyMappingAccessor acc = (KeyMappingAccessor) mapping;
+		acc.bindsoptimizer$setClickCount(acc.bindsoptimizer$getClickCount() + 1);
+	}
+
+	private static void release(KeyMapping mapping, String action, String keyName) {
+		Set<String> held = HELD.computeIfAbsent(action, k -> new HashSet<>());
+		held.remove(keyName);
+		if (held.isEmpty()) {
+			mapping.setDown(false);
+		}
+	}
+
 	/** Wird vom KeyboardHandler-Mixin bei jedem Tastenereignis aufgerufen. */
 	public static void onKey(int keyCode, int action) {
 		if (action == GLFW.GLFW_REPEAT || ENTRIES.isEmpty()) return;
@@ -98,21 +142,40 @@ public final class BindingStore {
 		if (mc.screen != null) return;
 
 		for (Entry e : ENTRIES) {
-			if (e.keyCode != keyCode) continue;
+			if (e.mouse || e.keyCode != keyCode) continue;
 			KeyMapping mapping = findMapping(e.action);
 			if (mapping == null) continue;
-
-			Set<Integer> held = HELD.computeIfAbsent(e.action, k -> new HashSet<>());
 			if (action == GLFW.GLFW_PRESS) {
-				held.add(keyCode);
-				mapping.setDown(true);
-				KeyMappingAccessor acc = (KeyMappingAccessor) mapping;
-				acc.bindsoptimizer$setClickCount(acc.bindsoptimizer$getClickCount() + 1);
+				press(mapping, e.action, e.key);
 			} else if (action == GLFW.GLFW_RELEASE) {
-				held.remove(keyCode);
-				if (held.isEmpty()) {
-					mapping.setDown(false);
-				}
+				release(mapping, e.action, e.key);
+			}
+		}
+	}
+
+	/** Wird jeden Client-Tick aufgerufen und fragt die Maustasten ab. */
+	public static void tickMouse(Minecraft mc) {
+		if (ENTRIES.isEmpty()) return;
+		long window = mc.getWindow().handle();
+		boolean inMenu = mc.screen != null;
+
+		for (Entry e : ENTRIES) {
+			if (!e.mouse) continue;
+			boolean down = GLFW.glfwGetMouseButton(window, e.keyCode) == GLFW.GLFW_PRESS;
+			if (inMenu) {
+				// Im Menue nichts ausloesen, Zustand nur nachfuehren.
+				if (down) MOUSE_DOWN.add(e.key); else MOUSE_DOWN.remove(e.key);
+				continue;
+			}
+			boolean was = MOUSE_DOWN.contains(e.key);
+			if (down == was) continue;
+			if (down) MOUSE_DOWN.add(e.key); else MOUSE_DOWN.remove(e.key);
+			KeyMapping mapping = findMapping(e.action);
+			if (mapping == null) continue;
+			if (down) {
+				press(mapping, e.action, e.key);
+			} else {
+				release(mapping, e.action, e.key);
 			}
 		}
 	}
@@ -132,7 +195,7 @@ public final class BindingStore {
 				String action = o.get("action").getAsString();
 				String key = normalizeKey(o.get("key").getAsString());
 				if (key != null) {
-					ENTRIES.add(new Entry(action, key, InputConstants.getKey(key).getValue()));
+					ENTRIES.add(makeEntry(action, key));
 				}
 			}
 		} catch (IOException | RuntimeException e) {

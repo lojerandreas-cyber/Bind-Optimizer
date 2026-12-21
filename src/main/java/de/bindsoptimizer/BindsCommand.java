@@ -13,7 +13,7 @@ import net.minecraft.network.chat.Component;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Client-Befehl /binds: list | add <aktion> <taste> | remove <aktion> <taste> */
+/** Client-Befehle: /bind (Menue) und /binds list | add <aktion> <taste> | remove <aktion> <taste> */
 public final class BindsCommand {
 	private BindsCommand() {}
 
@@ -26,8 +26,17 @@ public final class BindsCommand {
 	};
 
 	public static void register() {
-		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+			dispatcher.register(ClientCommandManager.literal("bind").executes(ctx -> {
+				BindsOptimizerClient.openMenuRequested = true;
+				return 1;
+			}));
+
 			dispatcher.register(ClientCommandManager.literal("binds")
+				.executes(ctx -> {
+					BindsOptimizerClient.openMenuRequested = true;
+					return 1;
+				})
 				.then(ClientCommandManager.literal("list").executes(ctx -> {
 					var entries = BindingStore.entries();
 					if (entries.isEmpty()) {
@@ -66,6 +75,7 @@ public final class BindsCommand {
 							ctx.getSource().sendError(Component.literal("Diese Belegung gibt es nicht."));
 							return 0;
 						}))))
-			));
+			);
+		});
 	}
 }
